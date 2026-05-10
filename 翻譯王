@@ -1,0 +1,388 @@
+```react
+import React, { useState, useEffect, useRef } from 'react';
+import { 
+  Languages, Send, Copy, Check, Zap, RefreshCw, 
+  Volume2, Loader2, Mic, MicOff, Camera, X, 
+  Image as ImageIcon, History, BookOpen, ChevronRight, Trash2
+} from 'lucide-react';
+
+const App = () => {
+  const [inputText, setInputText] = useState('');
+  const [translations, setTranslations] = useState({ zh: '', en: '', en_ipa: '', ko: '', ja: '', analysis: '' });
+  const [history, setHistory] = useState([]);
+  const [activeTab, setActiveTab] = useState('translate'); 
+  const [isLoading, setIsLoading] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const [showCamera, setShowCamera] = useState(false);
+  const [playingKey, setPlayingKey] = useState(null);
+  const [copiedKey, setCopiedKey] = useState(null);
+  const [error, setError] = useState(null);
+
+  const videoRef = useRef(null);
+  const canvasRef = useRef(null);
+  const cameraInputRef = useRef(null);
+  const recognitionRef = useRef(null);
+  const streamRef = useRef(null);
+
+  const apiKey = ""; 
+  const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+  const TTS_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${apiKey}`;
+
+  // App 原生體驗最佳化
+  useEffect(() => {
+    // 注入 PWA 與 Mobile App 必要的 Meta Tags 與樣式
+    const style = document.createElement('style');
+    style.innerHTML = `
+      body { 
+        overscroll-behavior-y: none; /* 防止 Safari 彈跳 */
+        -webkit-touch-callout: none; /* 防止長按選單 */
+        -webkit-user-select: none;   /* 禁止選取 UI 文字 */
+        user-select: none;
+        background-color: #F9FBFF;
+      }
+      .allow-select {
+        -webkit-user-select: text;
+        user-select: text;
+      }
+      /* 隱藏捲軸但可滾動 */
+      ::-webkit-scrollbar { width: 0px; background: transparent; }
+    `;
+    document.head.appendChild(style);
+    
+    // PWA Meta Tags
+    const metaTags = [
+      { name: 'apple-mobile-web-app-capable', content: 'yes' },
+      { name: 'apple-mobile-web-app-status-bar-style', content: 'black-translucent' },
+      { name: 'viewport', content: 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover' }
+    ];
+    metaTags.forEach(tag => {
+      if (!document.querySelector(`meta[name="${tag.name}"]`)) {
+        const meta = document.createElement('meta');
+        Object.entries(tag).forEach(([k, v]) => meta.setAttribute(k, v));
+        document.head.appendChild(meta);
+      }
+    });
+
+    return () => document.head.removeChild(style);
+  }, []);
+
+  // 語音辨識初始化
+  useEffect(() => {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (SpeechRecognition) {
+      const recognition = new SpeechRecognition();
+      recognition.continuous = false;
+      recognition.lang = 'zh-TW';
+      recognition.onstart = () => setIsListening(true);
+      recognition.onend = () => setIsListening(false);
+      recognition.onresult = (e) => {
+        const text = e.results[0][0].transcript;
+        setInputText(text);
+        executeTranslation(text);
+      };
+      recognitionRef.current = recognition;
+    }
+  }, []);
+
+  // 核心翻譯邏輯
+  const executeTranslation = async (text, imageBase64 = null) => {
+    if (!text && !imageBase64) return;
+    setIsLoading(true);
+    setError(null);
+
+    const payload = {
+      contents: [{
+        parts: [
+          { text: "辨識並翻譯影像中或文字內容至繁體中文(zh)、英文(en)、韓文(ko)、日文(ja)。英文需附美式音標(en_ipa)。並在 'analysis' 欄位提供簡短解析。回傳 JSON。" },
+          imageBase64 ? { inlineData: { mimeType: "image/jpeg", data: imageBase64 } } : { text: text }
+        ]
+      }],
+      generationConfig: { 
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: "OBJECT",
+          properties: {
+            zh: { type: "STRING" }, en: { type: "STRING" }, en_ipa: { type: "STRING" },
+            ko: { type: "STRING" }, ja: { type: "STRING" }, analysis: { type: "STRING" }
+          }
+        }
+      }
+    };
+
+    try {
+      const res = await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      const data = await res.json();
+      const result = JSON.parse(data.candidates[0].content.parts[0].text);
+      setTranslations(result);
+      
+      const newHistoryItem = { 
+        id: Date.now(), 
+        input: text || "視覺辨識翻譯", 
+        output: result.zh,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      };
+      setHistory(prev => [newHistoryItem, ...prev.slice(0, 19)]);
+      if (showCamera) closeCamera();
+    } catch (err) {
+      setError("AI 解析失敗，請確認網路");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  // 相機控制邏輯
+  const openCamera = async () => {
+    setShowCamera(true);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } } });
+      streamRef.current = stream;
+      if (videoRef.current) videoRef.current.srcObject = stream;
+    } catch (err) {
+      setError("無法開啟相機，請使用系統相機");
+    }
+  };
+
+  const closeCamera = () => {
+    if (streamRef.current) streamRef.current.getTracks().forEach(t => t.stop());
+    setShowCamera(false);
+  };
+
+  const capturePhoto = () => {
+    if (!videoRef.current || !canvasRef.current) return;
+    const canvas = canvasRef.current;
+    canvas.width = videoRef.current.videoWidth; canvas.height = videoRef.current.videoHeight;
+    canvas.getContext('2d').drawImage(videoRef.current, 0, 0);
+    executeTranslation(null, canvas.toDataURL('image/jpeg', 0.8).split(',')[1]);
+  };
+
+  const handleNativeCamera = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => executeTranslation(null, reader.result.split(',')[1]);
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  // TTS 語音
+  const handleSpeak = async (text, lang) => {
+    if (!text || playingKey) return;
+    setPlayingKey(lang);
+    const voices = { zh: "Kore", en: "Zephyr", ko: "Kore", ja: "Kore" };
+    try {
+      const res = await fetch(TTS_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: `Say in ${lang}: ${text}` }] }],
+          generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voices[lang] } } } }
+        })
+      });
+      const data = await res.json();
+      const audio = new Audio(URL.createObjectURL(pcmToWav(data.candidates[0].content.parts[0].inlineData.data)));
+      audio.onended = () => { setPlayingKey(null); URL.revokeObjectURL(audio.src); };
+      audio.play();
+    } catch { setPlayingKey(null); }
+  };
+
+  const pcmToWav = (base64) => {
+    const bin = window.atob(base64); const buf = new ArrayBuffer(44 + bin.length); const view = new DataView(buf);
+    const s = (o, str) => { for (let i = 0; i < str.length; i++) view.setUint8(o + i, str.charCodeAt(i)); };
+    s(0, 'RIFF'); view.setUint32(4, 36 + bin.length, true); s(8, 'WAVE'); s(12, 'fmt ');
+    view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, 24000, true); view.setUint32(28, 48000, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+    s(36, 'data'); view.setUint32(40, bin.length, true);
+    new Uint8Array(buf, 44).set(new Uint8Array(bin.length).map((_, i) => bin.charCodeAt(i)));
+    return new Blob([buf], { type: 'audio/wav' });
+  };
+
+  const copy = (t, k) => {
+    const el = document.createElement('textarea'); el.value = t; document.body.appendChild(el);
+    el.select(); document.execCommand('copy'); document.body.removeChild(el);
+    setCopiedKey(k); setTimeout(() => setCopiedKey(null), 1500);
+  };
+
+  return (
+    <div className="min-h-[100dvh] bg-[#F9FBFF] flex flex-col font-sans pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)]">
+      <input type="file" ref={cameraInputRef} onChange={handleNativeCamera} accept="image/*" capture="environment" className="hidden" />
+
+      {/* App Header */}
+      <header className="px-6 pt-6 pb-4 sticky top-0 bg-white/80 backdrop-blur-3xl z-40 flex items-center justify-between border-b border-slate-100 shadow-sm shadow-slate-100/50">
+        <div className="flex items-center gap-2">
+          <div className="w-8 h-8 bg-indigo-600 rounded-xl flex items-center justify-center shadow-md shadow-indigo-200">
+            <Zap className="text-white w-4 h-4 fill-white" />
+          </div>
+          <h1 className="text-lg font-black italic tracking-tighter text-slate-900">GEMINI GO</h1>
+        </div>
+      </header>
+
+      {/* Main Content (Scrollable) */}
+      <main className="px-4 max-w-lg mx-auto w-full flex-grow py-6 overflow-y-auto pb-32">
+        {activeTab === 'translate' && (
+          <div className="space-y-6">
+            {/* Input Card */}
+            <div className="bg-white rounded-[2rem] shadow-xl shadow-indigo-100/20 border border-indigo-50 overflow-hidden relative">
+              <textarea
+                value={inputText}
+                onChange={(e) => setInputText(e.target.value)}
+                placeholder={isListening ? "聆聽中..." : "輸入文字、語音或拍照..."}
+                className={`allow-select w-full h-36 p-6 pr-16 text-lg outline-none resize-none bg-transparent placeholder:text-slate-300 text-slate-800 font-medium leading-relaxed transition-colors ${isListening ? 'bg-rose-50/30' : ''}`}
+              />
+              <div className="absolute right-3 top-3 flex flex-col gap-2">
+                <button 
+                  onClick={() => isListening ? recognitionRef.current?.stop() : recognitionRef.current?.start()}
+                  className={`w-11 h-11 rounded-2xl flex items-center justify-center shadow-md transition-all ${isListening ? 'bg-rose-500 text-white animate-pulse shadow-rose-200' : 'bg-slate-50 text-indigo-600 active:scale-90'}`}
+                >
+                  <Mic size={20} />
+                </button>
+                <button 
+                  onClick={openCamera}
+                  className="w-11 h-11 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shadow-lg shadow-indigo-200 active:scale-90 transition-all"
+                >
+                  <Camera size={20} />
+                </button>
+              </div>
+              <div className="px-6 py-4 bg-slate-50 flex justify-between items-center">
+                <div className="flex items-center gap-2">
+                  <div className={`w-2 h-2 rounded-full ${isLoading ? 'bg-indigo-600 animate-ping' : 'bg-slate-300'}`}></div>
+                  <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
+                    {isLoading ? "Processing" : "Ready"}
+                  </span>
+                </div>
+                <div className="flex gap-3">
+                  <button onClick={() => { setInputText(''); setTranslations({ zh: '', en: '', en_ipa: '', ko: '', ja: '', analysis: '' }); }} className="w-10 h-10 flex items-center justify-center rounded-xl bg-white shadow-sm text-slate-400 active:scale-95"><RefreshCw size={16} /></button>
+                  <button onClick={() => executeTranslation(inputText)} disabled={isLoading || !inputText.trim()} className="bg-indigo-600 text-white px-6 h-10 rounded-xl text-sm font-bold shadow-md shadow-indigo-200 active:scale-95 disabled:opacity-30 transition-all">翻譯</button>
+                </div>
+              </div>
+            </div>
+
+            {/* Analysis */}
+            {translations.analysis && (
+              <div className="bg-indigo-600 rounded-3xl p-5 text-white shadow-lg shadow-indigo-200 flex gap-4 items-start allow-select">
+                <BookOpen className="opacity-70 mt-1 flex-shrink-0" size={20} />
+                <div className="flex-grow">
+                  <h4 className="text-[10px] font-black opacity-60 uppercase tracking-[0.2em] mb-1">AI Smart Analysis</h4>
+                  <p className="text-sm font-medium leading-relaxed whitespace-pre-wrap">{translations.analysis}</p>
+                </div>
+              </div>
+            )}
+
+            {/* Results */}
+            <div className="space-y-4">
+              <ResultRow l="中" t={translations.zh} theme="rose" play={playingKey === 'zh'} copied={copiedKey === 'zh'} onSpeak={() => handleSpeak(translations.zh, 'zh')} onCopy={() => copy(translations.zh, 'zh')} loading={isLoading} />
+              <ResultRow l="EN" t={translations.en} sub={translations.en_ipa} theme="indigo" play={playingKey === 'en'} copied={copiedKey === 'en'} onSpeak={() => handleSpeak(translations.en, 'en')} onCopy={() => copy(translations.en, 'en')} loading={isLoading} />
+              <ResultRow l="韓" t={translations.ko} theme="emerald" play={playingKey === 'ko'} copied={copiedKey === 'ko'} onSpeak={() => handleSpeak(translations.ko, 'ko')} onCopy={() => copy(translations.ko, 'ko')} loading={isLoading} />
+              <ResultRow l="日" t={translations.ja} theme="amber" play={playingKey === 'ja'} copied={copiedKey === 'ja'} onSpeak={() => handleSpeak(translations.ja, 'ja')} onCopy={() => copy(translations.ja, 'ja')} loading={isLoading} />
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'history' && (
+          <div className="space-y-4 animate-in fade-in slide-in-from-right-8 duration-300">
+            <div className="flex justify-between items-center px-2">
+              <h3 className="text-xl font-black italic text-slate-800">History</h3>
+              <button onClick={() => setHistory([])} className="text-[10px] font-bold text-rose-500 uppercase flex items-center gap-1 bg-rose-50 px-3 py-1.5 rounded-full active:scale-95"><Trash2 size={12}/> Clear</button>
+            </div>
+            {history.length === 0 ? (
+              <div className="py-20 text-center opacity-30"><Languages size={40} className="mx-auto mb-3" /><p className="font-bold text-sm">無歷史記錄</p></div>
+            ) : (
+              history.map(item => (
+                <div key={item.id} className="bg-white p-5 rounded-[2rem] border border-slate-100 shadow-sm flex flex-col gap-2 active:scale-[0.98] transition-all allow-select">
+                  <p className="text-[10px] font-black text-slate-300">{item.timestamp}</p>
+                  <p className="text-[15px] font-bold text-slate-800 line-clamp-2">{item.input}</p>
+                  <div className="h-px w-full bg-slate-50 my-1"></div>
+                  <p className="text-[13px] text-indigo-600 font-bold line-clamp-3">{item.output}</p>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </main>
+
+      {/* 底部導航列 (Bottom Tab Bar) */}
+      <nav className="fixed bottom-0 inset-x-0 bg-white/90 backdrop-blur-xl border-t border-slate-100 flex justify-around items-center px-6 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] z-[80]">
+        <button onClick={() => setActiveTab('translate')} className={`flex flex-col items-center gap-1 transition-all ${activeTab === 'translate' ? 'text-indigo-600 scale-110' : 'text-slate-400'}`}>
+          <Languages size={24} />
+          <span className="text-[10px] font-black uppercase tracking-tighter">Translate</span>
+        </button>
+        <button 
+          onClick={() => cameraInputRef.current?.click()}
+          className="w-14 h-14 bg-indigo-600 text-white rounded-full flex items-center justify-center -mt-10 border-4 border-white shadow-lg shadow-indigo-200 active:scale-90 transition-all"
+        >
+          <Camera size={24} />
+        </button>
+        <button onClick={() => setActiveTab('history')} className={`flex flex-col items-center gap-1 transition-all ${activeTab === 'history' ? 'text-indigo-600 scale-110' : 'text-slate-400'}`}>
+          <History size={24} />
+          <span className="text-[10px] font-black uppercase tracking-tighter">History</span>
+        </button>
+      </nav>
+
+      {/* 相機預覽 (全螢幕) */}
+      {showCamera && (
+        <div className="fixed inset-0 bg-black z-[100] flex flex-col text-white pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] animate-in fade-in zoom-in-95 duration-200">
+          <div className="p-4 pt-6 flex justify-between items-center z-10">
+            <button onClick={closeCamera} className="w-12 h-12 bg-white/20 rounded-full flex items-center justify-center backdrop-blur-xl active:scale-90"><X size={24} /></button>
+          </div>
+          <div className="absolute inset-0 flex items-center justify-center overflow-hidden">
+            <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
+            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+              <div className="w-[85vw] h-[30vh] border-2 border-white/50 rounded-[2rem] shadow-[0_0_0_100vw_rgba(0,0,0,0.7)] relative"></div>
+            </div>
+            {error && (
+              <div className="absolute bottom-32 flex flex-col items-center gap-4">
+                <button onClick={() => cameraInputRef.current?.click()} className="bg-white text-slate-900 px-6 py-4 rounded-full font-black text-sm shadow-2xl active:scale-95">改用系統相機</button>
+              </div>
+            )}
+          </div>
+          <div className="absolute bottom-10 inset-x-0 flex justify-center z-10">
+            {!error && (
+              <button onClick={capturePhoto} disabled={isLoading} className="w-20 h-20 bg-white rounded-full flex items-center justify-center active:scale-90 transition-transform">
+                {isLoading ? <Loader2 size={32} className="text-indigo-600 animate-spin" /> : <div className="w-16 h-16 border-[5px] border-slate-900 rounded-full"></div>}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <canvas ref={canvasRef} className="hidden" />
+      {error && <div className="fixed top-[env(safe-area-inset-top)] left-6 right-6 mt-4 bg-slate-900 text-white p-4 rounded-2xl text-xs font-bold text-center z-[200] shadow-2xl">{error}</div>}
+    </div>
+  );
+};
+
+const ResultRow = ({ l, t, sub, theme, play, copied, onSpeak, onCopy, loading }) => {
+  const themes = {
+    rose: "bg-rose-50/50 border-rose-100 text-rose-500",
+    indigo: "bg-indigo-600 text-white border-indigo-600",
+    emerald: "bg-emerald-50/50 border-emerald-100 text-emerald-500",
+    amber: "bg-amber-50/50 border-amber-100 text-amber-500",
+  };
+  return (
+    <div className="bg-white border border-slate-100 rounded-[2rem] p-5 flex gap-4 items-start shadow-sm active:scale-[0.99] transition-all">
+      <div className={`flex-shrink-0 w-11 h-11 rounded-2xl flex items-center justify-center font-black text-sm border shadow-inner mt-0.5 ${themes[theme]}`}>{l}</div>
+      <div className="flex-grow min-w-0 pt-1 allow-select">
+        {loading && !t ? (
+          <div className="space-y-2 py-1"><div className="h-3 bg-slate-100 rounded-full animate-pulse w-full"></div><div className="h-3 bg-slate-100 rounded-full animate-pulse w-5/6"></div></div>
+        ) : (
+          <div className="flex flex-col">
+            <div className="text-[16px] font-bold text-slate-800 leading-relaxed break-words whitespace-pre-wrap">{t || <span className="opacity-20 italic font-normal">翻譯結果...</span>}</div>
+            {sub && <div className="text-[12px] font-mono text-indigo-500 mt-2 opacity-90 tracking-tight bg-indigo-50/50 px-2 py-1 rounded-lg self-start">{sub}</div>}
+          </div>
+        )}
+      </div>
+      <div className="flex flex-col gap-2 flex-shrink-0 mt-0.5">
+        <button onClick={onSpeak} disabled={!t || play} className={`p-3.5 rounded-2xl transition-all shadow-sm ${play ? 'bg-indigo-600 text-white animate-pulse' : 'bg-slate-50 text-slate-400 active:scale-90'}`}>
+          {play ? <Loader2 size={18} className="animate-spin" /> : <Volume2 size={18} />}
+        </button>
+        <button onClick={onCopy} disabled={!t} className={`p-3.5 rounded-2xl transition-all shadow-sm ${copied ? 'bg-emerald-500 text-white' : 'bg-slate-50 text-slate-400 active:scale-90'}`}>
+          {copied ? <Check size={18} /> : <Copy size={18} />}
+        </button>
+      </div>
+    </div>
+  );
+};
+
+export default App;
+
+
+```
